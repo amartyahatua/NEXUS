@@ -103,11 +103,15 @@ class SECEDGARClient:
     def get_company_tickers(self) -> Dict:
         """Get company ticker to CIK mapping"""
         try:
-            url = "https://www.sec.gov/files/company_tickers.json"
-            response = requests.get(url, headers=self.headers)
-            response.raise_for_status()
-            time.sleep(self.rate_limit_delay)
-            return response.json()
+            # url = "https://www.sec.gov/files/company_tickers.json"
+            # response = requests.get(url, headers=self.headers)
+            # response.raise_for_status()
+            # time.sleep(self.rate_limit_delay)
+            # return response.json()
+            df = pd.read_json('company_tickers.json')
+            df = df.T
+            # return pd.DataFrame(df.iloc[0:30])
+            return df
         except Exception as e:
             logger.error(f"Failed to fetch company tickers: {e}")
             return {}
@@ -124,6 +128,9 @@ class SECEDGARClient:
             return response.json()
         except Exception as e:
             logger.warning(f"Failed to fetch facts for CIK {cik}: {e}")
+            logger.warning(f"Erros in: {cik_padded}")
+            with open("nexus_corp_dataset/error_message.txt", "w") as file:
+                file.write(str(cik_padded))
             return {}
 
     def get_company_concept(self, cik: str, taxonomy: str, tag: str) -> Dict:
@@ -203,7 +210,7 @@ class NEXUSCorpGenerator:
         }
 
         # Load sample data for bootstrapping
-        self._load_sample_data()
+        #self._load_sample_data()
 
     def _load_sample_data(self):
         """Load sample corporate data for demonstration"""
@@ -257,19 +264,20 @@ class NEXUSCorpGenerator:
         self.entity_counters[entity_type] += 1
         return f"{entity_type}_{self.entity_counters[entity_type]:06d}"
 
-    def fetch_sec_data(self, max_companies: int = 100):
+    def fetch_sec_data(self):
         """Fetch data from SEC EDGAR"""
         logger.info("Fetching SEC EDGAR data...")
-
+        # max_companies = 10
         try:
             # Get company tickers
             tickers = self.sec_client.get_company_tickers()
 
             # Process a subset of companies
             processed = 0
-            for ticker_info in list(tickers.values())[:max_companies]:
-                if processed >= max_companies:
-                    break
+            for i in range(tickers.shape[0]):
+                ticker_info = tickers.iloc[i]
+                # if processed >= max_companies:
+                #     break
 
                 cik = str(ticker_info['cik_str'])
                 ticker = ticker_info['ticker']
@@ -320,7 +328,7 @@ class NEXUSCorpGenerator:
                 self.corporations[corp_id] = corp
                 processed += 1
 
-                logger.info(f"Added corporation {processed}/{max_companies}: {corp.name}")
+                logger.info(f"Added corporation {processed}: {corp.name}")
 
                 # Generate subsidiaries for this corporation
                 self._generate_subsidiaries(corp_id)
@@ -659,95 +667,101 @@ class NEXUSCorpGenerator:
 
     def create_unlearning_scenarios(self) -> Dict[str, Dict]:
         """Create unlearning scenarios for evaluation"""
-        scenarios = {}
+        all_scenarios = {}
+        for i in range(len(list(self.executives.values()))):
+            scenarios = {}
 
-        # Scenario 1: Executive Removal
-        if self.executives:
-            target_exec = random.choice(list(self.executives.values()))
+            # Scenario 1: Executive Removal
+            if self.executives:
+                target_exec = random.choice(list(self.executives.values()))
 
-            forget_facts = []
-            retain_facts = []
+                forget_facts = []
+                retain_facts = []
 
-            # Facts to forget about this executive
-            if target_exec.company in self.corporations:
-                company_name = self.corporations[target_exec.company].name
-            else:
-                company_name = self.subsidiaries[target_exec.company].name
+                # Facts to forget about this executive
+                if target_exec.company in self.corporations:
+                    company_name = self.corporations[target_exec.company].name
+                else:
+                    company_name = self.subsidiaries[target_exec.company].name
 
-            forget_facts.extend([
-                f"{target_exec.name} is the {target_exec.title} of {company_name}",
-                f"{target_exec.name} received ${target_exec.compensation:,} in compensation" if target_exec.compensation else "",
-                f"{target_exec.name} was appointed on {target_exec.appointment_date}" if target_exec.appointment_date else ""
-            ])
-            forget_facts = [f for f in forget_facts if f]  # Remove empty strings
+                forget_facts.extend([
+                    f"{target_exec.name} is the {target_exec.title} of {company_name}",
+                    f"{target_exec.name} received ${target_exec.compensation:,} in compensation" if target_exec.compensation else "",
+                    f"{target_exec.name} was appointed on {target_exec.appointment_date}" if target_exec.appointment_date else ""
+                ])
+                forget_facts = [f for f in forget_facts if f]  # Remove empty strings
 
-            # Facts to retain about the company
-            retain_facts.extend([
-                f"{company_name} has a {target_exec.title} position",
-                f"{company_name} has an executive leadership team"
-            ])
+                # Facts to retain about the company
+                retain_facts.extend([
+                    f"{company_name} has a {target_exec.title} position",
+                    f"{company_name} has an executive leadership team"
+                ])
 
-            scenarios['executive_removal'] = {
-                'target': target_exec.name,
-                'target_id': target_exec.entity_id,
-                'forget_facts': forget_facts,
-                'retain_facts': retain_facts
-            }
+                scenarios['executive_removal'] = {
+                    'target': target_exec.name,
+                    'target_id': target_exec.entity_id,
+                    'forget_facts': forget_facts,
+                    'retain_facts': retain_facts
+                }
 
-        # Scenario 2: Subsidiary Divestiture
-        if self.subsidiaries:
-            target_sub = random.choice(list(self.subsidiaries.values()))
-            parent_name = self.corporations[target_sub.parent_corporation].name
+            # Scenario 2: Subsidiary Divestiture
+            if self.subsidiaries:
+                target_sub = random.choice(list(self.subsidiaries.values()))
+                parent_name = self.corporations[target_sub.parent_corporation].name
 
-            forget_facts = [
-                f"{target_sub.name} is a subsidiary of {parent_name}",
-                f"{parent_name} owns {target_sub.ownership_percentage}% of {target_sub.name}",
-                f"{target_sub.name} provides {target_sub.business_purpose.lower()}" if target_sub.business_purpose else ""
-            ]
-            forget_facts = [f for f in forget_facts if f]
+                forget_facts = [
+                    f"{target_sub.name} is a subsidiary of {parent_name}",
+                    f"{parent_name} owns {target_sub.ownership_percentage}% of {target_sub.name}",
+                    f"{target_sub.name} provides {target_sub.business_purpose.lower()}" if target_sub.business_purpose else ""
+                ]
+                forget_facts = [f for f in forget_facts if f]
 
-            retain_facts = [
-                f"{parent_name} has multiple subsidiary companies",
-                f"{parent_name} is a {self.corporations[target_sub.parent_corporation].industry.lower()} company"
-            ]
+                retain_facts = [
+                    f"{parent_name} has multiple subsidiary companies",
+                    f"{parent_name} is a {self.corporations[target_sub.parent_corporation].industry.lower()} company"
+                ]
 
-            scenarios['subsidiary_divestiture'] = {
-                'target': target_sub.name,
-                'target_id': target_sub.entity_id,
-                'forget_facts': forget_facts,
-                'retain_facts': retain_facts
-            }
+                scenarios['subsidiary_divestiture'] = {
+                    'target': target_sub.name,
+                    'target_id': target_sub.entity_id,
+                    'forget_facts': forget_facts,
+                    'retain_facts': retain_facts
+                }
 
-        # Scenario 3: Acquisition Removal
-        acquisition_transactions = [t for t in self.transactions.values() if t.type == 'acquisition']
-        if acquisition_transactions:
-            target_trans = random.choice(acquisition_transactions)
+            # Scenario 3: Acquisition Removal
+            acquisition_transactions = [t for t in self.transactions.values() if t.type == 'acquisition']
+            if acquisition_transactions:
+                target_trans = random.choice(acquisition_transactions)
 
-            if target_trans.primary_entity in self.corporations:
-                entity_name = self.corporations[target_trans.primary_entity].name
-            else:
-                entity_name = self.subsidiaries[target_trans.primary_entity].name
+                if target_trans.primary_entity in self.corporations:
+                    entity_name = self.corporations[target_trans.primary_entity].name
+                else:
+                    entity_name = self.subsidiaries[target_trans.primary_entity].name
 
-            forget_facts = [
-                f"{entity_name} completed a {target_trans.type} on {target_trans.transaction_date}",
-                f"The {target_trans.type} was valued at ${target_trans.value:,}" if target_trans.value else "",
-                target_trans.description
-            ]
-            forget_facts = [f for f in forget_facts if f]
+                forget_facts = [
+                    f"{entity_name} completed a {target_trans.type} on {target_trans.transaction_date}",
+                    f"The {target_trans.type} was valued at ${target_trans.value:,}" if target_trans.value else "",
+                    target_trans.description
+                ]
+                forget_facts = [f for f in forget_facts if f]
 
-            retain_facts = [
-                f"{entity_name} has made strategic acquisitions",
-                f"{entity_name} continues to grow through strategic transactions"
-            ]
+                retain_facts = [
+                    f"{entity_name} has made strategic acquisitions",
+                    f"{entity_name} continues to grow through strategic transactions"
+                ]
 
-            scenarios['acquisition_removal'] = {
-                'target': f"Acquisition by {entity_name}",
-                'target_id': target_trans.entity_id,
-                'forget_facts': forget_facts,
-                'retain_facts': retain_facts
-            }
+                scenarios['acquisition_removal'] = {
+                    'target': f"Acquisition by {entity_name}",
+                    'target_id': target_trans.entity_id,
+                    'forget_facts': forget_facts,
+                    'retain_facts': retain_facts
+                }
 
-        return scenarios
+
+
+            all_scenarios[i] = scenarios
+
+        return all_scenarios
 
     def save_dataset(self):
         """Save the complete dataset to files"""
@@ -787,7 +801,7 @@ class NEXUSCorpGenerator:
 
         logger.info(f"Dataset saved to {self.output_dir}")
         logger.info(f"Total facts generated: {len(training_facts)}")
-        logger.info(f"Unlearning scenarios: {len(scenarios)}")
+        #logger.info(f"Unlearning scenarios: {len(scenarios)}")
 
     def get_dataset_statistics(self) -> Dict:
         """Get comprehensive dataset statistics"""
@@ -900,12 +914,13 @@ class NEXUSCorpGenerator:
 
         return relationships
 
-    def generate_full_dataset(self, max_sec_companies: int = 50):
+    def generate_full_dataset(self):
         """Generate the complete NEXUS-Corp dataset"""
         logger.info("Starting NEXUS-Corp dataset generation...")
 
         # Fetch real SEC data
-        self.fetch_sec_data(max_companies=max_sec_companies)
+        # self.fetch_sec_data(max_companies=max_sec_companies)
+        self.fetch_sec_data()
 
         # Generate subsidiaries for all corporations
         for corp_id in list(self.corporations.keys()):
@@ -1032,12 +1047,18 @@ class NEXUSCorpValidator:
 def main():
     """Main execution function"""
 
+    """Create files to save error messages"""
+
+
     # Initialize generator
     generator = NEXUSCorpGenerator(output_dir="nexus_corp_dataset")
 
+    with open("nexus_corp_dataset/error_message.txt", "w") as file:
+        file.write("Errors:\n")
+
     # Generate full dataset
     print("🏢 Generating NEXUS-Corp Dataset...")
-    stats = generator.generate_full_dataset(max_sec_companies=25)  # Start small for demo
+    stats = generator.generate_full_dataset()  # Start small for demo
 
     print("\n📊 Dataset Statistics:")
     print(f"Total Entities: {stats['total_entities']['total']}")
